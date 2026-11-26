@@ -1,6 +1,11 @@
 package ru.example.phonedirectory
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +55,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,6 +68,32 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+fun readContact(context: Context, uri: Uri): Pair<String, String>? {
+    var name = ""
+    var contactId = ""
+    context.contentResolver.query(
+        uri,
+        arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME),
+        null, null, null
+    )?.use { c ->
+        if (c.moveToFirst()) {
+            contactId = c.getString(0) ?: ""
+            name = c.getString(1) ?: ""
+        }
+    }
+    if (contactId.isEmpty()) return null
+    var phone = ""
+    context.contentResolver.query(
+        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+        arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+        ContactsContract.CommonDataKinds.Phone.CONTACT_ID + " = ?",
+        arrayOf(contactId), null
+    )?.use { p ->
+        if (p.moveToFirst()) phone = p.getString(0) ?: ""
+    }
+    return name to phone
 }
 
 @Composable
@@ -266,17 +298,48 @@ fun ContactCard(contact: Contact, query: String, onEdit: () -> Unit, onDelete: (
 
 @Composable
 fun ContactDialog(title: String, initial: List<String>, onDismiss: () -> Unit, onSave: (List<String>) -> Unit) {
+    val context = LocalContext.current
     val labels = listOf(
         "Фамилия", "Имя", "Отчество",
         "Телефон 1", "Телефон 2", "Телефон 3", "Телефон 4", "Телефон 5",
         "Населённый пункт", "Улица", "Дом / корпус / квартира"
     )
     val values = remember(initial) { initial.toMutableStateList() }
+
+    val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
+        if (uri != null) {
+            val result = readContact(context, uri)
+            if (result == null) {
+                Toast.makeText(context, "Не удалось прочитать контакт", Toast.LENGTH_SHORT).show()
+            } else {
+                val (name, phone) = result
+                val words = name.split(" ").filter { it.isNotBlank() }
+                if (words.isNotEmpty()) values[0] = words[0]
+                if (words.size > 1) values[1] = words[1]
+                if (words.size > 2) values[2] = words[2]
+                if (phone.isNotBlank()) values[3] = phone
+            }
+        }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pickLauncher.launch(null)
+        else Toast.makeText(context, "Нет доступа к контактам", Toast.LENGTH_SHORT).show()
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                TextButton(onClick = {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+                        == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        pickLauncher.launch(null)
+                    } else {
+                        permissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                }) { Text("Взять из контактов") }
                 labels.forEachIndexed { i, label ->
                     OutlinedTextField(
                         value = values[i],
